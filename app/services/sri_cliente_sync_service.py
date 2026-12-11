@@ -3031,7 +3031,6 @@ class SriClienteSyncService:
                             digitos_fila = re.sub(r"\D", "", texto_fila)
                             if not objetivo_digitos or objetivo_digitos not in digitos_fila:
                                 continue
-                            factura_objetivo_encontrada = True
 
                         # El SRI suele devolver: "Factura 001-102-0000260".
                         tipo_texto = (
@@ -3067,6 +3066,8 @@ class SriClienteSyncService:
                             )
                         if tipo_texto and not es_tipo:
                             continue
+                        if numero_factura_objetivo:
+                            factura_objetivo_encontrada = True
 
                         html = await cls._obtener_detalle_emitido(
                             page, idx,
@@ -3203,6 +3204,11 @@ class SriClienteSyncService:
                                 )
                                 db.commit()
                             result["ya_existentes"] += 1
+                            if numero_factura_objetivo:
+                                result["mensaje"] = (
+                                    f"La factura {numero_factura_objetivo} ya existe en la base de datos; "
+                                    "no se creó un duplicado."
+                                )
                             continue
 
                         if destino == "ncventas":
@@ -3223,7 +3229,11 @@ class SriClienteSyncService:
                             guardadas=result["guardadas"],
                             descargadas=result["descargadas"],
                             ya_existentes=result["ya_existentes"],
-                            mensaje=f"{texto_tipo.title()} emitida {result['sri']} procesada.",
+                            mensaje=(
+                                result.get("mensaje")
+                                if numero_factura_objetivo and result.get("mensaje")
+                                else f"{texto_tipo.title()} emitida {result['sri']} procesada."
+                            ),
                         )
 
                     except Exception as exc:
