@@ -3028,9 +3028,22 @@ class SriClienteSyncService:
                         # número coincide exactamente con la factura solicitada.
                         if numero_factura_objetivo:
                             texto_fila = await fila.inner_text()
-                            digitos_fila = re.sub(r"\D", "", texto_fila)
-                            if not objetivo_digitos or objetivo_digitos not in digitos_fila:
-                                continue
+                            numeros_fila = {
+                                "-".join(coincidencia)
+                                for coincidencia in re.findall(
+                                    r"(?<!\d)(\d{3})[- ]?(\d{3})[- ]?(\d{9})(?!\d)",
+                                    texto_fila,
+                                )
+                            }
+                            if numero_factura_objetivo not in numeros_fila:
+                                # Algunas versiones del SRI separan el número
+                                # en celdas sin guiones; comparar cada celda completa.
+                                coincide_celda = any(
+                                    re.sub(r"\D", "", celda) == objetivo_digitos
+                                    for celda in columnas
+                                )
+                                if not coincide_celda:
+                                    continue
 
                         # El SRI suele devolver: "Factura 001-102-0000260".
                         tipo_texto = (
@@ -3293,13 +3306,14 @@ class SriClienteSyncService:
             await cls._volver_pagina_1_emitidos(page)
 
         if numero_factura_objetivo and not factura_objetivo_encontrada:
+            fecha_objetivo = date.fromisoformat(str(dias_objetivo[0]))
             error_no_encontrada = (
                 f"No se encontró la factura {numero_factura_objetivo} en el SRI "
-                f"para el día {date(anio, mes, date.fromisoformat(dias_objetivo[0]).day).strftime('%d/%m/%Y')}."
+                f"para el día {fecha_objetivo.strftime('%d/%m/%Y')}."
             )
             result["errores"].append({
-                "fecha": dias_objetivo[0],
-                "fecha_factura": dias_objetivo[0],
+                "fecha": fecha_objetivo.isoformat(),
+                "fecha_factura": fecha_objetivo.isoformat(),
                 "numero_factura": numero_factura_objetivo,
                 "detalle": error_no_encontrada,
             })
