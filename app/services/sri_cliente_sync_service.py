@@ -12,7 +12,7 @@ import urllib.request
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -243,6 +243,83 @@ class SriClienteSyncService:
             })
         return {"job_id": job_id, "estado": "pendiente", "duplicado": False}
 
+    @staticmethod
+    def _validar_numero_factura_emitida(numero_factura: str) -> str:
+        import re
+        numero = str(numero_factura or "").strip()
+        if not re.fullmatch(r"\d{3}-\d{3}-\d{9}", numero):
+            raise ValueError(
+                "El número de factura debe tener el formato 001-001-000000001."
+            )
+        return numero
+
+    @classmethod
+    def iniciar_recuperacion_venta(
+        cls, ruc: str, fecha_factura: str, numero_factura: str
+    ) -> dict[str, Any]:
+        """Encola la recuperación de una sola factura emitida, sin sincronizar el mes."""
+        from datetime import date
+        import re
+
+        ruc = str(ruc or "").strip()
+        if not re.fullmatch(r"\d{13}", ruc):
+            raise ValueError("El RUC debe contener exactamente 13 dígitos.")
+        numero = cls._validar_numero_factura_emitida(numero_factura)
+        try:
+            fecha = date.fromisoformat(str(fecha_factura).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("La fecha de factura no es válida. Use AAAA-MM-DD.") from exc
+
+        cred = cls._credenciales(ruc)
+        cls._ensure_jobs_table()
+        with engine.begin() as db:
+            cls.bloquear_solicitudes_ruc(db, ruc)
+            existente = cls.obtener_solicitud_activa_ruc(db, ruc)
+            if existente:
+                return {
+                    **existente,
+                    "duplicado": True,
+                    "aviso": (
+                        f"El RUC {ruc} ya tiene una solicitud SRI "
+                        f"{existente['estado']}. Espere a que termine antes de recuperar la factura."
+                    ),
+                }
+
+            job_id = uuid.uuid4().hex
+            detalle = {
+                "fecha_factura": fecha.isoformat(),
+                "numero_factura": numero,
+                "recuperacion_puntual": True,
+            }
+            db.execute(text(f"""
+                INSERT INTO {cls.JOB_TABLE}
+                    (job_id, estado, ruc, cliente, anio, mes, tipo_comprobante,
+                     operacion, mensaje, detalle)
+                VALUES
+                    (:job_id, 'pendiente', :ruc, :cliente, :anio, :mes, '01',
+                     'ventas_recuperar_factura',
+                     'Recuperación puntual en cola. Esperando al worker SRI.',
+                     :detalle)
+            """), {
+                "job_id": job_id,
+                "ruc": ruc,
+                "cliente": cred["nombre"],
+                "anio": fecha.year,
+                "mes": fecha.month,
+                "detalle": json.dumps(detalle, ensure_ascii=False),
+            })
+
+        return {
+            "job_id": job_id,
+            "estado": "pendiente",
+            "duplicado": False,
+            "operacion": "ventas_recuperar_factura",
+            "ruc": ruc,
+            "cliente": cred["nombre"],
+            "fecha_factura": fecha.isoformat(),
+            "numero_factura": numero,
+        }
+
     @classmethod
     async def _ejecutar_job(cls, job_id: str, ruc: str, anio: int, mes: int, tipo_comprobante: int, operacion: str = "compras") -> None:
         contexto = (
@@ -255,7 +332,31 @@ class SriClienteSyncService:
                 estado="ejecutando",
                 mensaje="Worker SRI activo. Iniciando navegador y conexión con el SRI.",
             )
-            if operacion in {"ventas_validar", "ventas_reparar"}:
+            if operacion == "ventas_recuperar_factura":
+                with engine.connect() as db:
+                    detalle_job = db.execute(
+                        text(f"SELECT detalle FROM {cls.JOB_TABLE} WHERE job_id = :job_id"),
+                        {"job_id": job_id},
+                    ).scalar()
+                try:
+                    objetivo = json.loads(detalle_job or "{}")
+                except (TypeError, ValueError):
+                    objetivo = {}
+                fecha_objetivo = date.fromisoformat(str(objetivo.get("fecha_factura") or ""))
+                numero_objetivo = cls._validar_numero_factura_emitida(
+                    objetivo.get("numero_factura") or ""
+                )
+                resultado = await cls.sincronizar_mes(
+                    ruc,
+                    anio,
+                    mes,
+                    tipo_comprobante=1,
+                    job_id=job_id,
+                    operacion=operacion,
+                    dias_objetivo=[fecha_objetivo.isoformat()],
+                    numero_factura_objetivo=numero_objetivo,
+                )
+            elif operacion in {"ventas_validar", "ventas_reparar"}:
                 from app.services.sri_ventas_validator_service import SriVentasValidatorService
                 resultado = await SriVentasValidatorService.sincronizar_mes(
                     ruc, anio, mes, tipo_comprobante, job_id=job_id
@@ -450,8 +551,14 @@ class SriClienteSyncService:
         filtro_operaciones = ""
         params: dict[str, Any] = {}
         if operaciones:
+            # La recuperación de una factura puntual pertenece al mismo grupo
+            # funcional de ventas. Los workers que ya procesan "ventas" pueden
+            # atenderla sin modificar manualmente sus variables de entorno.
+            operaciones_efectivas = {str(x).strip().lower() for x in operaciones if str(x).strip()}
+            if "ventas" in operaciones_efectivas or "ventas_reparar" in operaciones_efectivas:
+                operaciones_efectivas.add("ventas_recuperar_factura")
             nombres = []
-            for indice, operacion in enumerate(operaciones):
+            for indice, operacion in enumerate(sorted(operaciones_efectivas)):
                 clave = f"operacion_{indice}"
                 nombres.append(f":{clave}")
                 params[clave] = operacion
@@ -2478,7 +2585,9 @@ class SriClienteSyncService:
         return await filas.count()
 
     @classmethod
-    async def _obtener_detalle_emitido(cls, page, fila_idx: int) -> str | None:
+    async def _obtener_detalle_emitido(
+        cls, page, fila_idx: int, intentos_max: int = 3
+    ) -> str | None:
         """Recupera el detalle de una fila emitida (factura, nota de crédito o retención) desde AJAX PrimeFaces."""
         import logging
         import re
@@ -2502,7 +2611,7 @@ class SriClienteSyncService:
             logger.warning("SRI detalle emitido: no se encontró enlace de detalle en fila=%s", fila_idx + 1)
             return None
 
-        for intento in range(1, 4):
+        for intento in range(1, max(1, int(intentos_max)) + 1):
             try:
                 await enlace_detalle.first.scroll_into_view_if_needed(timeout=5000)
                 async with page.expect_response(
@@ -2830,10 +2939,22 @@ class SriClienteSyncService:
         cls, page, db, result, job_id, procesadas, anio: int, mes: int,
         texto_tipo: str = "factura", codcomp: str = "18",
         destino: str = "ventas", dias_objetivo: list[str] | None = None,
+        numero_factura_objetivo: str | None = None,
     ) -> None:
         """Consulta y procesa comprobantes emitidos de un tipo durante todo el mes."""
         import calendar
+        import re
         from datetime import date
+
+        numero_factura_objetivo = (
+            cls._validar_numero_factura_emitida(numero_factura_objetivo)
+            if numero_factura_objetivo else None
+        )
+        objetivo_digitos = (
+            re.sub(r"\D", "", numero_factura_objetivo)
+            if numero_factura_objetivo else None
+        )
+        factura_objetivo_encontrada = False
 
         # Asegurar el esquema de ventas en la base de este cliente ANTES
         # de empezar a consultar/importar comprobantes. Así las columnas se
@@ -2903,6 +3024,15 @@ class SriClienteSyncService:
                         fila = filas.nth(idx)
                         columnas = await fila.locator("td").all_inner_texts()
 
+                        # En modo recuperación solo se inspecciona la fila cuyo
+                        # número coincide exactamente con la factura solicitada.
+                        if numero_factura_objetivo:
+                            texto_fila = await fila.inner_text()
+                            digitos_fila = re.sub(r"\D", "", texto_fila)
+                            if not objetivo_digitos or objetivo_digitos not in digitos_fila:
+                                continue
+                            factura_objetivo_encontrada = True
+
                         # El SRI suele devolver: "Factura 001-102-0000260".
                         tipo_texto = (
                             " ".join(columnas[1].strip().split())
@@ -2938,13 +3068,23 @@ class SriClienteSyncService:
                         if tipo_texto and not es_tipo:
                             continue
 
-                        html = await cls._obtener_detalle_emitido(page, idx)
+                        html = await cls._obtener_detalle_emitido(
+                            page, idx,
+                            intentos_max=5 if numero_factura_objetivo else 3,
+                        )
                         if not html:
                             result["errores"].append({
                                 "fecha": fecha_consulta.isoformat(),
+                                "fecha_factura": fecha_consulta.isoformat() if numero_factura_objetivo else "",
+                                "numero_factura": numero_factura_objetivo or "",
                                 "pagina": pagina,
                                 "fila": idx + 1,
-                                "detalle": "No se pudo recuperar el panel de detalle del SRI.",
+                                "detalle": (
+                                    "No se pudo recuperar el detalle de la factura "
+                                    f"{numero_factura_objetivo} después de cinco intentos."
+                                    if numero_factura_objetivo
+                                    else "No se pudo recuperar el panel de detalle del SRI."
+                                ),
                             })
                             cls._job_update(
                                 job_id,
@@ -2978,7 +3118,22 @@ class SriClienteSyncService:
 
                         # Seguridad adicional: nunca guardar datos de otra fecha.
                         if comprobante["fecha"].date() != fecha_consulta:
+                            if numero_factura_objetivo:
+                                raise ValueError(
+                                    "La fecha del detalle SRI no coincide con la fecha solicitada."
+                                )
                             continue
+
+                        numero_comprobante = (
+                            f"{comprobante.get('establecimiento', '').strip()}-"
+                            f"{comprobante.get('punto_emision', '').strip()}-"
+                            f"{comprobante.get('secuencial', '').strip()}"
+                        )
+                        if numero_factura_objetivo and numero_comprobante != numero_factura_objetivo:
+                            raise ValueError(
+                                "El detalle abierto no corresponde al número de factura solicitado "
+                                f"({numero_comprobante or 'sin número'})."
+                            )
 
                         clave = comprobante["clave_acceso"].strip()
                         if not clave:
@@ -3012,14 +3167,34 @@ class SriClienteSyncService:
                                 LIMIT 1
                             """), {"clave": clave}).first()
                         else:
-                            existe = db.execute(text("""
-                                SELECT 1 FROM ventas
-                                WHERE TRIM(autorizacion::text) = :clave
-                                  AND BTRIM(numfactur::text) <> 'RECAP'
-                                LIMIT 1
-                            """), {"clave": clave}).first()
+                            if numero_factura_objetivo:
+                                existe = db.execute(text("""
+                                    SELECT numfactur, autorizacion FROM ventas
+                                    WHERE BTRIM(numfactur::text) = :numero
+                                       OR TRIM(autorizacion::text) = :clave
+                                    LIMIT 1
+                                """), {
+                                    "numero": numero_factura_objetivo,
+                                    "clave": clave,
+                                }).mappings().first()
+                            else:
+                                existe = db.execute(text("""
+                                    SELECT 1 FROM ventas
+                                    WHERE TRIM(autorizacion::text) = :clave
+                                      AND BTRIM(numfactur::text) <> 'RECAP'
+                                    LIMIT 1
+                                """), {"clave": clave}).first()
 
                         if existe:
+                            if numero_factura_objetivo and (
+                                str(existe.get("numfactur") or "").strip() == numero_factura_objetivo
+                            ):
+                                autorizacion_existente = str(existe.get("autorizacion") or "").strip()
+                                if autorizacion_existente and autorizacion_existente != clave:
+                                    raise ValueError(
+                                        "Ya existe ese número de factura en la base de datos, "
+                                        "pero tiene una clave de acceso diferente. No se modificó."
+                                    )
                             # Reparar NC previamente importadas con datos del
                             # emisor o con columnas tributarias sin completar.
                             if destino == "ncventas":
@@ -3037,6 +3212,10 @@ class SriClienteSyncService:
                         db.commit()
                         result["descargadas"] += 1
                         result["guardadas"] += 1
+                        if numero_factura_objetivo:
+                            result["mensaje"] = (
+                                f"Factura {numero_factura_objetivo} recuperada y guardada correctamente."
+                            )
 
                         cls._job_update(
                             job_id,
@@ -3051,6 +3230,8 @@ class SriClienteSyncService:
                         db.rollback()
                         result["errores"].append({
                             "fecha": fecha_consulta.isoformat(),
+                            "fecha_factura": fecha_consulta.isoformat() if numero_factura_objetivo else "",
+                            "numero_factura": numero_factura_objetivo or "",
                             "pagina": pagina,
                             "fila": idx + 1,
                             "detalle": str(exc),
@@ -3063,6 +3244,9 @@ class SriClienteSyncService:
                                 f"fila {idx + 1}: {exc}"
                             ),
                         )
+
+                if numero_factura_objetivo and factura_objetivo_encontrada:
+                    break
 
                 boton_next = page.locator("[class*='ui-paginator-next']").first
                 if await boton_next.count() == 0:
@@ -3094,7 +3278,26 @@ class SriClienteSyncService:
             # en la última página. Antes de cambiar al siguiente día debemos
             # regresar SIEMPRE a la página 1 para que la nueva consulta no
             # herede la página anterior.
+            if numero_factura_objetivo and factura_objetivo_encontrada:
+                break
             await cls._volver_pagina_1_emitidos(page)
+
+        if numero_factura_objetivo and not factura_objetivo_encontrada:
+            error_no_encontrada = (
+                f"No se encontró la factura {numero_factura_objetivo} en el SRI "
+                f"para el día {date(anio, mes, date.fromisoformat(dias_objetivo[0]).day).strftime('%d/%m/%Y')}."
+            )
+            result["errores"].append({
+                "fecha": dias_objetivo[0],
+                "fecha_factura": dias_objetivo[0],
+                "numero_factura": numero_factura_objetivo,
+                "detalle": error_no_encontrada,
+            })
+            cls._job_update(
+                job_id,
+                errores=result["errores"],
+                mensaje=error_no_encontrada,
+            )
 
     @classmethod
     async def _procesar_emitidos_retenciones(cls, page, db, result, job_id, procesadas, anio: int, mes: int) -> None:
@@ -4328,6 +4531,7 @@ class SriClienteSyncService:
         cls, ruc: str, anio: int, mes: int, tipo_comprobante: int = 1,
         job_id: str | None = None, operacion: str = "compras",
         dias_objetivo: list[str] | None = None,
+        numero_factura_objetivo: str | None = None,
     ) -> dict[str, Any]:
         _iva_debug_log(
             "SINCRONIZAR MES | ruc=%s | anio=%s | mes=%s | tipo=%s | operacion=%s | servicio=%s",
@@ -4424,17 +4628,24 @@ class SriClienteSyncService:
             db = obtener_session_cliente(ruc)
             procesadas: set[str] = set()
             try:
-                if operacion in ("ventas", "ventas_reparar"):
+                if operacion in ("ventas", "ventas_reparar", "ventas_recuperar_factura"):
                     await cls._procesar_emitidos_ventas(
                         page, db, result, job_id, procesadas, anio, mes,
                         texto_tipo="factura", codcomp="18",
-                        dias_objetivo=dias_objetivo if operacion == "ventas_reparar" else None,
+                        dias_objetivo=dias_objetivo if operacion in ("ventas_reparar", "ventas_recuperar_factura") else None,
+                        numero_factura_objetivo=numero_factura_objetivo,
                     )
                     if operacion == "ventas_reparar":
                         result["mensaje"] = (
                             f"Reparación selectiva terminada: {len(dias_objetivo or [])} día(s), "
                             f"{result['guardadas']} factura(s) nueva(s) guardada(s), "
                             f"{len(result['errores'])} error(es)."
+                        )
+                        cls._job_update(job_id, mensaje=result["mensaje"])
+                    elif operacion == "ventas_recuperar_factura" and not result["errores"]:
+                        result["mensaje"] = (
+                            f"Recuperación puntual terminada para {numero_factura_objetivo}. "
+                            f"Guardadas: {result['guardadas']}; ya existentes: {result['ya_existentes']}."
                         )
                         cls._job_update(job_id, mensaje=result["mensaje"])
                     return result
