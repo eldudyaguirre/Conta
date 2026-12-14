@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -23,6 +25,12 @@ class SincronizarVentasRequest(BaseModel):
     ruc: str = Field(min_length=13, max_length=13, pattern=r"^\d{13}$")
     anio: int = Field(ge=2000, le=2100)
     mes: int = Field(ge=1, le=12)
+
+
+class RecuperarVentaPuntualRequest(BaseModel):
+    ruc: str = Field(min_length=13, max_length=13, pattern=r"^\d{13}$")
+    fecha_factura: date
+    numero_factura: str = Field(pattern=r"^\d{3}-\d{3}-\d{9}$")
 
 
 class RepararVentasRequest(SincronizarVentasRequest):
@@ -65,6 +73,42 @@ async def sincronizar_ventas(
             status_code=500,
             detail=f"Error iniciando sincronización de ventas: {exc}",
         )
+
+@router.post("/ventas/recuperar-factura")
+async def recuperar_factura_venta(
+    request: RecuperarVentaPuntualRequest,
+    usuario: dict = Depends(get_admin_user),
+):
+    """Encola la recuperación de una sola factura emitida del SRI."""
+    try:
+        resultado = SriClienteSyncService.iniciar_recuperacion_venta(
+            ruc=request.ruc,
+            fecha_factura=request.fecha_factura.isoformat(),
+            numero_factura=request.numero_factura,
+        )
+        if resultado.get("duplicado"):
+            raise HTTPException(
+                status_code=409,
+                detail=resultado.get(
+                    "aviso",
+                    "Ya existe una solicitud SRI activa para este RUC.",
+                ),
+            )
+        return {
+            "usuario": usuario["usrname"],
+            "tipo": "sri_recuperar_factura_venta",
+            **resultado,
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error iniciando recuperación puntual de factura: {exc}",
+        )
+
 
 @router.post("/ventas/validar")
 async def validar_ventas(
