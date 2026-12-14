@@ -3023,6 +3023,15 @@ class SriClienteSyncService:
                     try:
                         fila = filas.nth(idx)
                         columnas = await fila.locator("td").all_inner_texts()
+                        texto_fila_completo = " ".join(columnas)
+                        coincidencia_numero_fila = re.search(
+                            r"(?<!\d)(\d{3})[- ](\d{3})[- ](\d{9})(?!\d)",
+                            texto_fila_completo,
+                        )
+                        numero_factura_fila = (
+                            "-".join(coincidencia_numero_fila.groups())
+                            if coincidencia_numero_fila else ""
+                        )
 
                         # En modo recuperación solo se inspecciona la fila cuyo
                         # número coincide exactamente con la factura solicitada.
@@ -3089,8 +3098,8 @@ class SriClienteSyncService:
                         if not html:
                             result["errores"].append({
                                 "fecha": fecha_consulta.isoformat(),
-                                "fecha_factura": fecha_consulta.isoformat() if numero_factura_objetivo else "",
-                                "numero_factura": numero_factura_objetivo or "",
+                                "fecha_factura": fecha_consulta.isoformat(),
+                                "numero_factura": numero_factura_objetivo or numero_factura_fila,
                                 "pagina": pagina,
                                 "fila": idx + 1,
                                 "detalle": (
@@ -3253,8 +3262,8 @@ class SriClienteSyncService:
                         db.rollback()
                         result["errores"].append({
                             "fecha": fecha_consulta.isoformat(),
-                            "fecha_factura": fecha_consulta.isoformat() if numero_factura_objetivo else "",
-                            "numero_factura": numero_factura_objetivo or "",
+                            "fecha_factura": fecha_consulta.isoformat(),
+                            "numero_factura": numero_factura_objetivo or numero_factura_fila,
                             "pagina": pagina,
                             "fila": idx + 1,
                             "detalle": str(exc),
@@ -4573,7 +4582,7 @@ class SriClienteSyncService:
             cls._job_update(job_id, mensaje="Abriendo sesión del SRI.")
             p, browser, context, page, chrome_process, profile_dir = await cls._login(ruc, cred["clave"])
             cls._job_update(job_id, estado="captcha", mensaje="Consultando comprobantes en el SRI y ejecutando la validación automática reCAPTCHA. No se espera un reto visual.")
-            if operacion in ("ventas", "ventas_reparar", "notas_credito_emitidas", "notas_credito_emitidas_validar", "retenciones_emitidas"):
+            if operacion in ("ventas", "ventas_reparar", "ventas_recuperar_factura", "notas_credito_emitidas", "notas_credito_emitidas_validar", "retenciones_emitidas"):
                 await cls._consultar_emitidos(
                     page,
                     anio,
