@@ -54,6 +54,21 @@ def obtener_engine_cliente(ruc: str) -> Engine:
     return engine
 
 
+def liberar_engine_cliente(ruc: str) -> None:
+    """
+    Cierra y elimina del caché el Engine de una base de cliente.
+
+    Debe llamarse cuando terminó el trabajo y todas sus Session fueron cerradas.
+    Así se evita conservar un pool ocioso por cada RUC que procesó el worker.
+    """
+    ruc = validar_ruc(ruc)
+
+    _sessionmakers.pop(ruc, None)
+    engine = _engines.pop(ruc, None)
+    if engine is not None:
+        engine.dispose()
+
+
 def obtener_session_cliente(ruc: str) -> Session:
     """
     Devuelve una sesión SQLAlchemy para la base del cliente.

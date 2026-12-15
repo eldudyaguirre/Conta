@@ -17,6 +17,7 @@ import json
 from urllib import error as url_error, request as url_request
 
 from app.core.config import settings
+from app.database.client_connection import liberar_engine_cliente
 from app.services.sri_cliente_sync_service import SriClienteSyncService
 
 
@@ -166,6 +167,20 @@ async def _procesar_trabajo(worker_numero: int) -> None:
                     logger.exception(
                         "No se pudo liberar job_actual del worker %s para el trabajo %s.",
                         worker_id,
+                        trabajo.get("job_id"),
+                    )
+
+                try:
+                    liberar_engine_cliente(str(trabajo.get("ruc") or ""))
+                    logger.debug(
+                        "Pool de base cliente liberado para RUC %s tras finalizar el trabajo %s.",
+                        trabajo.get("ruc"),
+                        trabajo.get("job_id"),
+                    )
+                except Exception:
+                    logger.exception(
+                        "No se pudo liberar el pool PostgreSQL del cliente %s tras el trabajo %s.",
+                        trabajo.get("ruc"),
                         trabajo.get("job_id"),
                     )
 
