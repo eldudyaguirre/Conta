@@ -94,7 +94,7 @@ class ContaAssistant:
                 anio=contexto.anio,
                 mes=contexto.mes,
                 historial=contexto.historial,
-                tools=ContaTools(ruc),
+                tools=ContaTools(ruc, allowed_tool_names=TRIBUTARY_TOOL_NAMES),
                 tool_definitions=TRIBUTARY_TOOL_DEFINITIONS,
             )
 
@@ -159,7 +159,7 @@ class ContaAssistant:
             anio=None,
             mes=None,
             historial=contexto.historial,
-            tools=ContaTools(""),
+            tools=ContaTools("", allowed_tool_names=ADMIN_TOOL_NAMES),
             tool_definitions=ADMIN_TOOL_DEFINITIONS,
             admin=True,
         )
