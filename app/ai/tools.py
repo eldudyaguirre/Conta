@@ -294,8 +294,17 @@ TOOL_DEFINITIONS.extend([
 
 
 class ContaTools:
-    def __init__(self, ruc: str):
+    def __init__(
+        self,
+        ruc: str,
+        allowed_tool_names: set[str] | None = None,
+    ):
         self.ruc = ruc
+        self.allowed_tool_names = (
+            set(allowed_tool_names)
+            if allowed_tool_names is not None
+            else {definition["name"] for definition in TOOL_DEFINITIONS}
+        )
         self._rucs_resueltos: set[str] = set()
 
     def resumen_compras(self, anio: int, mes: int) -> dict[str, Any]:
@@ -435,6 +444,8 @@ class ContaTools:
         return self._json_safe(resultado)
 
     def ejecutar(self, nombre: str, argumentos: dict[str, Any]) -> dict[str, Any]:
+        if nombre not in self.allowed_tool_names:
+            raise PermissionError(f"Herramienta no autorizada: {nombre}")
 
         if nombre == "buscar_cliente":
             return self.buscar_cliente(
