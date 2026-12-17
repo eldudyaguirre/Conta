@@ -4,6 +4,7 @@ from app.ai.context import ContaContextManager
 from app.ai.gemini_provider import ContaGeminiProvider
 from app.ai.openai_provider import ContaOpenAIProvider
 from app.ai.tools import ContaTools, TOOL_DEFINITIONS
+from app.core.config import settings
 
 
 TRIBUTARY_TOOL_NAMES = {
@@ -20,7 +21,6 @@ TRIBUTARY_TOOL_DEFINITIONS = [
     for definition in TOOL_DEFINITIONS
     if definition["name"] in TRIBUTARY_TOOL_NAMES
 ]
-from app.core.config import settings
 
 
 ADMIN_TOOL_NAMES = {
