@@ -4,6 +4,22 @@ from app.ai.context import ContaContextManager
 from app.ai.gemini_provider import ContaGeminiProvider
 from app.ai.openai_provider import ContaOpenAIProvider
 from app.ai.tools import ContaTools, TOOL_DEFINITIONS
+
+
+TRIBUTARY_TOOL_NAMES = {
+    "resumen_compras",
+    "resumen_ventas",
+    "listar_ventas",
+    "resumen_notas_credito",
+    "listar_notas_credito",
+    "listar_compras",
+}
+
+TRIBUTARY_TOOL_DEFINITIONS = [
+    definition
+    for definition in TOOL_DEFINITIONS
+    if definition["name"] in TRIBUTARY_TOOL_NAMES
+]
 from app.core.config import settings
 
 
@@ -11,10 +27,10 @@ ADMIN_TOOL_NAMES = {
     "buscar_cliente",
     "consultar_clave_sri",
     "consultar_estado_cliente",
-    "activar_cliente",
-    "desactivar_cliente",
-    "cambiar_clave_sri",
 }
+
+# Las operaciones que modifican clientes quedan fuera del agente hasta
+# implementar un flujo de aprobación explícita en backend.
 
 ADMIN_TOOL_DEFINITIONS = [
     definition
@@ -79,6 +95,7 @@ class ContaAssistant:
                 mes=contexto.mes,
                 historial=contexto.historial,
                 tools=ContaTools(ruc),
+                tool_definitions=TRIBUTARY_TOOL_DEFINITIONS,
             )
 
             self.context.guardar(
@@ -144,6 +161,7 @@ class ContaAssistant:
             historial=contexto.historial,
             tools=ContaTools(""),
             tool_definitions=ADMIN_TOOL_DEFINITIONS,
+            admin=True,
         )
 
         self.context.guardar(
