@@ -23,15 +23,17 @@ class ContaOpenAIProvider:
         historial: list[dict[str, str]],
         tools: ContaTools,
         tool_definitions: list[dict[str, Any]] | None = None,
+        admin: bool = False,
     ) -> dict[str, Any]:
         instrucciones = build_system_prompt(
             ruc=ruc,
             cliente=cliente,
             anio=anio,
             mes=mes,
+            admin=admin,
         )
 
-        definitions = tool_definitions or TOOL_DEFINITIONS
+        definitions = tool_definitions if tool_definitions is not None else TOOL_DEFINITIONS
 
         response = self.client.responses.create(
             model=self.model,
