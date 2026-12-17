@@ -79,5 +79,5 @@ def build_system_prompt(
         mes=f"{mes:02d}" if mes is not None else "no definido",
     )
     if admin:
-        return prompt + "\\n\\n" + ADMIN_SYSTEM_PROMPT
+        return prompt + "\n\n" + ADMIN_SYSTEM_PROMPT
     return prompt
